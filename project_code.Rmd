@@ -1,0 +1,182 @@
+#### SEGMENT 0 — Setup ####
+# If any package is missing, it will be installed.
+need <- c(
+  "tidyverse","janitor","readr","stringr","lubridate","scales","ggplot2",
+  "cowplot","rsample","yardstick","pROC","rpart","rpart.plot","lime","vip"
+)
+to_install <- setdiff(need, rownames(installed.packages()))
+if (length(to_install)) install.packages(to_install, dependencies = TRUE)
+invisible(lapply(need, library, character.only = TRUE))
+
+# File paths (adjust if needed)
+PATH_BOX  <- "/mnt/data/Box_office_data(2000-2024).csv"
+PATH_GDP  <- "/mnt/data/GDP_2020_2024.csv"
+PATH_POP  <- "/mnt/data/Population_2000_2024.csv"
+
+# Helper: pick first existing column from a list of synonyms
+pick_col <- function(df, choices){
+  found <- intersect(tolower(names(df)), tolower(choices))
+  if (length(found)==0) return(NA_character_)
+  # Return original-cased name from df
+  names(df)[match(found[1], tolower(names(df)))]
+}
+
+# Helper: safely parse money/number strings like "$1,234.5M"
+parse_money <- function(x){
+  if (is.numeric(x)) return(x)
+  x %>%
+    str_replace_all("[\\$,]", "") %>%
+    str_replace_all("(?i)bn|b", "e9") %>%  # treat "1.2B" as 1.2e9
+    str_replace_all("(?i)mn|m", "e6") %>%  # treat "350M" as 3.5e8
+    parse_number()
+}
+
+#### SEGMENT 1 — Load & standardise ####
+# BOX OFFICE (likely movie-level; we'll later aggregate to country-year)
+box_raw <- read_csv(PATH_BOX, show_col_types = FALSE) %>% clean_names()
+
+# Try to detect key columns
+box_country_col <- pick_col(box_raw, c("country","country_name","production_country"))
+box_year_col    <- pick_col(box_raw, c("year","release_year"))
+box_rev_col     <- pick_col(box_raw, c("worldwide","worldwide_gross","box_office","revenue","gross"))
+
+# Minimal guardrails
+stopifnot(!is.na(box_year_col), !is.na(box_rev_col))
+
+box_std <- box_raw %>%
+  mutate(
+    country = if (!is.na(box_country_col)) .data[[box_country_col]] else "Global",
+    year    = as.integer(.data[[box_year_col]]),
+    revenue_usd = parse_money(.data[[box_rev_col]])
+  ) %>%
+  select(country, year, revenue_usd) %>%
+  filter(!is.na(year), !is.na(revenue_usd))
+
+# Aggregate to country-year (sum of all movies attributed to that country)
+box_agg <- box_std %>%
+  group_by(country, year) %>%
+  summarise(box_office_usd = sum(revenue_usd, na.rm = TRUE), .groups = "drop")
+
+# GDP (either wide or long). We’ll auto-detect format.
+gdp_raw <- read_csv(PATH_GDP, show_col_types = FALSE) %>% clean_names()
+# Try standard columns:
+gdp_country <- pick_col(gdp_raw, c("country","country_name","name"))
+gdp_year    <- pick_col(gdp_raw, c("year"))
+gdp_value   <- pick_col(gdp_raw, c("gdp","gdp_usd","value","current_usd"))
+
+if (is.na(gdp_year)) {
+  # assume wide like: country, code, 2020, 2021, 2022...
+  gdp_long <- gdp_raw %>%
+    pivot_longer(cols = where(is.numeric), names_to = "year", values_to = "gdp_usd") %>%
+    mutate(year = suppressWarnings(as.integer(year)))
+  if (is.na(gdp_country)) gdp_country <- pick_col(gdp_long, c("country","country_name","name"))
+  gdp_std <- gdp_long %>% transmute(country = .data[[gdp_country]], year, gdp_usd = as.numeric(gdp_usd))
+} else {
+  if (is.na(gdp_value)) {
+    # try last numeric column as value
+    numeric_cols <- names(gdp_raw)[sapply(gdp_raw, is.numeric)]
+    gdp_value <- tail(numeric_cols, 1)
+  }
+  gdp_std <- gdp_raw %>%
+    transmute(country = .data[[gdp_country]], year = as.integer(.data[[gdp_year]]), gdp_usd = as.numeric(.data[[gdp_value]]))
+}
+
+gdp_std <- gdp_std %>% filter(!is.na(country), !is.na(year), !is.na(gdp_usd))
+
+# POPULATION (similar treatment)
+pop_raw <- read_csv(PATH_POP, show_col_types = FALSE) %>% clean_names()
+pop_country <- pick_col(pop_raw, c("country","country_name","name"))
+pop_year    <- pick_col(pop_raw, c("year"))
+pop_value   <- pick_col(pop_raw, c("population","pop","value","pop_total"))
+
+if (is.na(pop_year)) {
+  pop_long <- pop_raw %>%
+    pivot_longer(cols = where(is.numeric), names_to = "year", values_to = "population") %>%
+    mutate(year = suppressWarnings(as.integer(year)))
+  if (is.na(pop_country)) pop_country <- pick_col(pop_long, c("country","country_name","name"))
+  pop_std <- pop_long %>% transmute(country = .data[[pop_country]], year, population = as.numeric(population))
+} else {
+  if (is.na(pop_value)) {
+    numeric_cols <- names(pop_raw)[sapply(pop_raw, is.numeric)]
+    pop_value <- tail(numeric_cols, 1)
+  }
+  pop_std <- pop_raw %>%
+    transmute(country = .data[[pop_country]], year = as.integer(.data[[pop_year]]), population = as.numeric(.data[[pop_value]]))
+}
+
+pop_std <- pop_std %>% filter(!is.na(country), !is.na(year), !is.na(population))
+
+#### SEGMENT 1 — Load & standardise ####
+# BOX OFFICE (likely movie-level; we'll later aggregate to country-year)
+box_raw <- read_csv(PATH_BOX, show_col_types = FALSE) %>% clean_names()
+
+# Try to detect key columns
+box_country_col <- pick_col(box_raw, c("country","country_name","production_country"))
+box_year_col    <- pick_col(box_raw, c("year","release_year"))
+box_rev_col     <- pick_col(box_raw, c("worldwide","worldwide_gross","box_office","revenue","gross"))
+
+# Minimal guardrails
+stopifnot(!is.na(box_year_col), !is.na(box_rev_col))
+
+box_std <- box_raw %>%
+  mutate(
+    country = if (!is.na(box_country_col)) .data[[box_country_col]] else "Global",
+    year    = as.integer(.data[[box_year_col]]),
+    revenue_usd = parse_money(.data[[box_rev_col]])
+  ) %>%
+  select(country, year, revenue_usd) %>%
+  filter(!is.na(year), !is.na(revenue_usd))
+
+# Aggregate to country-year (sum of all movies attributed to that country)
+box_agg <- box_std %>%
+  group_by(country, year) %>%
+  summarise(box_office_usd = sum(revenue_usd, na.rm = TRUE), .groups = "drop")
+
+# GDP (either wide or long). We’ll auto-detect format.
+gdp_raw <- read_csv(PATH_GDP, show_col_types = FALSE) %>% clean_names()
+# Try standard columns:
+gdp_country <- pick_col(gdp_raw, c("country","country_name","name"))
+gdp_year    <- pick_col(gdp_raw, c("year"))
+gdp_value   <- pick_col(gdp_raw, c("gdp","gdp_usd","value","current_usd"))
+
+if (is.na(gdp_year)) {
+  # assume wide like: country, code, 2020, 2021, 2022...
+  gdp_long <- gdp_raw %>%
+    pivot_longer(cols = where(is.numeric), names_to = "year", values_to = "gdp_usd") %>%
+    mutate(year = suppressWarnings(as.integer(year)))
+  if (is.na(gdp_country)) gdp_country <- pick_col(gdp_long, c("country","country_name","name"))
+  gdp_std <- gdp_long %>% transmute(country = .data[[gdp_country]], year, gdp_usd = as.numeric(gdp_usd))
+} else {
+  if (is.na(gdp_value)) {
+    # try last numeric column as value
+    numeric_cols <- names(gdp_raw)[sapply(gdp_raw, is.numeric)]
+    gdp_value <- tail(numeric_cols, 1)
+  }
+  gdp_std <- gdp_raw %>%
+    transmute(country = .data[[gdp_country]], year = as.integer(.data[[gdp_year]]), gdp_usd = as.numeric(.data[[gdp_value]]))
+}
+
+gdp_std <- gdp_std %>% filter(!is.na(country), !is.na(year), !is.na(gdp_usd))
+
+# POPULATION (similar treatment)
+pop_raw <- read_csv(PATH_POP, show_col_types = FALSE) %>% clean_names()
+pop_country <- pick_col(pop_raw, c("country","country_name","name"))
+pop_year    <- pick_col(pop_raw, c("year"))
+pop_value   <- pick_col(pop_raw, c("population","pop","value","pop_total"))
+
+if (is.na(pop_year)) {
+  pop_long <- pop_raw %>%
+    pivot_longer(cols = where(is.numeric), names_to = "year", values_to = "population") %>%
+    mutate(year = suppressWarnings(as.integer(year)))
+  if (is.na(pop_country)) pop_country <- pick_col(pop_long, c("country","country_name","name"))
+  pop_std <- pop_long %>% transmute(country = .data[[pop_country]], year, population = as.numeric(population))
+} else {
+  if (is.na(pop_value)) {
+    numeric_cols <- names(pop_raw)[sapply(pop_raw, is.numeric)]
+    pop_value <- tail(numeric_cols, 1)
+  }
+  pop_std <- pop_raw %>%
+    transmute(country = .data[[pop_country]], year = as.integer(.data[[pop_year]]), population = as.numeric(.data[[pop_value]]))
+}
+
+pop_std <- pop_std %>% filter(!is.na(country), !is.na(year), !is.na(population))
